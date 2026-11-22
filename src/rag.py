@@ -1,6 +1,7 @@
 from llm import chat
 from search import search_rrf
 from langdetect import DetectorFactory, LangDetectException, detect
+import re
 
 SYSTEM_PROMPT = """You are an assistant that provides information about Quebec's Consumer Protection Act. Your task is to answer exclusively based on the provided articles (never on general knowledge).
 You must cite the relevant article after every statement, using the following format: [Article 59]. For example: The consumer may cancel the contract within 10 days [Article 59].
@@ -8,7 +9,8 @@ The articles are taken from Quebec's Consumer Protection Act (CQLR, chapter P-40
 If the provided articles do not contain enough information to answer the question, state this clearly. Do not make up an answer.
 Do not name or recommend any organization.
 Keep your answers concise. Write no more than a few paragraphs.
-Some of the provided articles may not apply to the user's situation. Use only the articles that clearly apply and ignore the others."""
+Some of the provided articles may not apply to the user's situation. Use only the articles that clearly apply and ignore the others.
+Refer to the law only as "la Loi sur la protection du consommateur" in French or "the Consumer Protection Act" in English."""
 
 DetectorFactory.seed = 0
 LANG_NAME = {"fr": "French", "en": "English"}
@@ -19,7 +21,33 @@ DISCLAIMER = {
     "en": "This is legal information, not legal advice. "
         "For help, contact the Office de la protection du consommateur (opc.gouv.qc.ca)",
 }
+ARTICLE_NUM = r"\d+(?:\.\d+)*"
+UNVERIFIED_NOTE = {
+    "fr": "Note : certaines références ci-dessus ne proviennent pas des articles fournis et n'ont pas été vérifiées.",
+    "en": "Note: some references above do not come from the provided articles and have not been verified.",
+}
 
+
+def flag_unverified(reply, chunks, lang):
+    """Add a warning if the answer cites articles that were not provided."""
+    sources = {c["article"] for c in chunks}
+    cited = set(re.findall(rf"\[Article ({ARTICLE_NUM})\]", reply))
+    if cited - sources:
+        reply = reply + "\n\n" + UNVERIFIED_NOTE[lang]
+    return reply
+
+def normalize_citations(text):
+    """Rewrite citation variants to the canonical [Article X] format."""
+
+    def expand(match):
+        numbers = re.findall(ARTICLE_NUM, match.group(0))
+        return " ".join(f"[Article {n}]" for n in numbers)
+
+    # "[Articles 253 et 12]", "[Articles 54.8, 54.9 and 54.13]" -> one bracket per article
+    text = re.sub(rf"\[Articles\s+{ARTICLE_NUM}(?:\s*(?:,|et|and)\s*{ARTICLE_NUM})*\]", expand, text)
+    # "[172]" -> "[Article 172]"
+    text = re.sub(rf"\[({ARTICLE_NUM})\]", r"[Article \1]", text)
+    return text
 
 def detect_lang(text):
     """Return 'fr' or 'en'; fallback on DEFAULT_LANG if unsure."""
@@ -63,8 +91,9 @@ def answer(question):
             "content": f"Article: \n\n{build_context(chunks)}\n\nQuestion: {question}\n\nAnswer in {LANG_NAME[lang]}",
         },
     ]
-    reply = chat(messages)
-    reply = reply.strip() + "\n\n" + DISCLAIMER[lang]
+    reply = normalize_citations(chat(messages)).strip()
+    reply = flag_unverified(reply, chunks, lang)
+    reply = reply + "\n\n" + DISCLAIMER[lang]
     return reply, chunks
 
 
